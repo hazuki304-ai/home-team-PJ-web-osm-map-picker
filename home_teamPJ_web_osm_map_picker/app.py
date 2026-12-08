@@ -163,8 +163,13 @@ def load_user(user_id):
 
 @app.context_processor
 def inject_globals():
-    return {"activities": ACTIVITIES, "weekdays": WEEKDAYS, "today": date.today(),
-            "timedelta": timedelta}
+    return {
+        "activities": ACTIVITIES,
+        "weekdays": WEEKDAYS,
+        "today": date.today(),
+        "timedelta": timedelta,
+        "firebase_auth_ready": FIREBASE_AUTH_READY,
+    }
 
 
 def parse_date(value, default=None):
@@ -322,7 +327,10 @@ def login():
             elif user.email and user.email.lower() != email:
                 flash("登録済みのメールアドレスと一致しません。", "danger")
             else:
-                # 未確認の入力メールは保存しない。初回のMicrosoft連携時に認証済みメールを登録する。
+                # 従来ログインの入力メールを保存し、初回Microsoft連携時に認証済みメールと照合する。
+                if not user.email:
+                    user.email = email
+                    db.session.commit()
                 login_user(user, remember=True)
                 # 通常ログインはMicrosoft認証済みセッションとして扱わない。
                 session.pop("microsoft_authenticated", None)
@@ -876,7 +884,10 @@ with app.app_context():
         db.session.execute(text('ALTER TABLE "user" ADD COLUMN email VARCHAR(254)'))
     if "firebase_uid" not in user_columns:
         db.session.execute(text('ALTER TABLE "user" ADD COLUMN firebase_uid VARCHAR(128)'))
-        db.session.commit()
+    db.session.commit()
+    # 既存DBでもFirebase UIDの重複を防ぐ。
+    db.session.execute(text('CREATE UNIQUE INDEX IF NOT EXISTS ix_user_firebase_uid ON "user" (firebase_uid)'))
+    db.session.commit()
 
 
 if __name__ == "__main__":
