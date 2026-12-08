@@ -1,0 +1,97 @@
+{% extends "base.html" %}{% block title %}Microsoftアカウント連携 | Home Team PJ{% endblock %}
+{% block content %}
+<section class="auth-card">
+  <div class="eyebrow">ACCOUNT SECURITY</div>
+  <h1>Microsoftアカウント連携</h1>
+  <p class="muted">現在ログインしているHome Team PJアカウントに、学校のMicrosoftアカウントを連携します。</p>
+
+  {% if firebase_auth_ready %}
+    <div class="stack">
+      <p class="hint">連携する学校アカウントを選択してください。メールアドレスが登録済みの場合は、Microsoft側のメールアドレスと一致する必要があります。</p>
+      <button class="btn btn-primary" id="microsoft-link-button" type="button">学校Microsoftアカウントを連携する</button>
+      <p id="microsoft-link-status" class="hint" role="status" aria-live="polite"></p>
+    </div>
+  {% else %}
+    <p class="hint">Microsoft連携は管理者によるFirebase・Renderの設定完了後に利用できます。</p>
+  {% endif %}
+  <p class="center"><a href="{{ url_for('dashboard') }}">ホームへ戻る</a></p>
+</section>
+
+{% if firebase_auth_ready %}
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+  import {
+    getAuth, OAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult
+  } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+
+  const firebaseConfig = {{ firebase_config | tojson }};
+  const { microsoftTenantId, ...firebaseOptions } = firebaseConfig;
+  const firebaseApp = initializeApp(firebaseOptions);
+  const auth = getAuth(firebaseApp);
+  const provider = new OAuthProvider("microsoft.com");
+  const providerParameters = { prompt: "select_account" };
+  if (microsoftTenantId) providerParameters.tenant = microsoftTenantId;
+  provider.setCustomParameters(providerParameters);
+
+  const button = document.getElementById("microsoft-link-button");
+  const status = document.getElementById("microsoft-link-status");
+
+  function showError(message) {
+    status.textContent = message;
+    button.disabled = false;
+  }
+
+  async function sendToken(user) {
+    status.textContent = "Microsoft認証を確認しています…";
+    button.disabled = true;
+    const idToken = await user.getIdToken();
+    const response = await fetch("/auth/firebase", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": window.CSRF_TOKEN
+      },
+      body: JSON.stringify({ idToken })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) {
+      throw new Error(result.message || "アカウントを連携できませんでした。");
+    }
+    window.location.assign(result.redirect || "/dashboard");
+  }
+
+  function friendlyError(error) {
+    const messages = {
+      "auth/popup-closed-by-user": "認証画面が閉じられました。もう一度お試しください。",
+      "auth/popup-blocked": "ポップアップがブロックされました。もう一度ボタンを押してください。",
+      "auth/unauthorized-domain": "このWebサイトのドメインがFirebaseで許可されていません。管理者に確認してください。",
+      "auth/account-exists-with-different-credential": "このメールアドレスは別の認証方法に登録されています。管理者に確認してください。"
+    };
+    return messages[error.code] || "Microsoft認証に失敗しました。FirebaseとMicrosoftの設定を確認してください。";
+  }
+
+  try {
+    const redirectResult = await getRedirectResult(auth);
+    if (redirectResult && redirectResult.user) await sendToken(redirectResult.user);
+  } catch (error) {
+    showError(error.message || friendlyError(error));
+  }
+
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    status.textContent = "Microsoftの認証画面を開いています…";
+    try {
+      if (window.matchMedia("(max-width: 700px)").matches) {
+        await signInWithRedirect(auth, provider);
+        return;
+      }
+      const result = await signInWithPopup(auth, provider);
+      await sendToken(result.user);
+    } catch (error) {
+      showError(error.message || friendlyError(error));
+    }
+  });
+</script>
+{% endif %}
+{% endblock %}
