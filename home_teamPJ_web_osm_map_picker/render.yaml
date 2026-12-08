@@ -17,3 +17,15 @@ services:
         sync: false
       - key: SCHOOL_AI_API_URL
         value: https://api.stg.ai.kudan.ed.jp/v1/external/chat
+      - key: FIREBASE_API_KEY
+        sync: false
+      - key: FIREBASE_AUTH_DOMAIN
+        value: kudan-gpt-prod.firebaseapp.com
+      - key: FIREBASE_PROJECT_ID
+        value: kudan-gpt-prod
+      - key: FIREBASE_APP_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: MICROSOFT_TENANT_ID
+        sync: false
