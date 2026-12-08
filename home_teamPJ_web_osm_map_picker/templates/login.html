@@ -2,14 +2,104 @@
 {% block content %}
 <section class="auth-card">
   <div class="eyebrow">WELCOME BACK</div><h1>ログイン</h1><p class="muted">予定・実績・週間レビューをひとつの場所で。</p>
+
+  {% if firebase_auth_ready %}
+  <div class="stack">
+    <button class="btn btn-primary" id="microsoft-login-button" type="button">学校Microsoftアカウントでログイン</button>
+    <p id="microsoft-login-status" class="hint" role="status" aria-live="polite">学校のMicrosoftアカウントで本人確認します。</p>
+  </div>
+  {% else %}
+  <p class="hint">Microsoftログインは管理者による設定が完了すると利用できます。</p>
+  {% endif %}
+
+  <div class="center muted" style="margin: 1rem 0;">または、従来の方法でログイン</div>
   <form method="post" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>ユーザーID<input name="user_id" maxlength="50" required autocomplete="username"></label>
     <label>学校のメールアドレス<input name="email" type="email" maxlength="254" required autocomplete="email" placeholder="例：123456@c.kudan.ed.jp"></label>
     <label>パスワード<input name="password" type="password" required autocomplete="current-password"></label>
-    <button class="btn btn-primary">ログイン</button>
+    <button class="btn btn-primary" type="submit">ログイン</button>
   </form>
-  <p class="hint">6桁の数字@c.kudan.ed.jp の形式で入力してください。</p>
+  <p class="hint">学校AI APIを利用する場合は、上のMicrosoftログインで認証してください。</p>
   <p class="center muted">アカウントがない場合は <a href="{{ url_for('register') }}">新規登録</a></p>
 </section>
+
+{% if firebase_auth_ready %}
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+  import {
+    getAuth, OAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult
+  } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+
+  const firebaseConfig = {{ firebase_config | tojson }};
+  const firebaseApp = initializeApp(firebaseConfig);
+  const auth = getAuth(firebaseApp);
+  const provider = new OAuthProvider("microsoft.com");
+  const providerParameters = { prompt: "select_account" };
+  if (firebaseConfig.microsoftTenantId) {
+    providerParameters.tenant = firebaseConfig.microsoftTenantId;
+  }
+  provider.setCustomParameters(providerParameters);
+
+  const button = document.getElementById("microsoft-login-button");
+  const status = document.getElementById("microsoft-login-status");
+  const csrfToken = document.querySelector('input[name="csrf_token"]').value;
+
+  function showError(message) {
+    status.textContent = message;
+    button.disabled = false;
+  }
+
+  async function finishLogin(user) {
+    status.textContent = "認証を確認しています…";
+    button.disabled = true;
+    const idToken = await user.getIdToken();
+    const response = await fetch("/auth/firebase", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+      body: JSON.stringify({ idToken })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) {
+      throw new Error(result.message || "サーバーで認証を確認できませんでした。");
+    }
+    window.location.assign(result.redirect || "/dashboard");
+  }
+
+  function friendlyError(error) {
+    const messages = {
+      "auth/popup-closed-by-user": "認証画面が閉じられました。もう一度お試しください。",
+      "auth/popup-blocked": "ポップアップがブロックされました。もう一度ボタンを押してください。",
+      "auth/unauthorized-domain": "このWebサイトのドメインがFirebaseで許可されていません。管理者に確認してください。",
+      "auth/account-exists-with-different-credential": "このメールアドレスは別の認証方法に登録されています。管理者に確認してください。"
+    };
+    return messages[error.code] || "Microsoft認証に失敗しました。FirebaseとMicrosoftの設定を確認してください。";
+  }
+
+  try {
+    const redirectResult = await getRedirectResult(auth);
+    if (redirectResult && redirectResult.user) {
+      await finishLogin(redirectResult.user);
+    }
+  } catch (error) {
+    showError(error.message || friendlyError(error));
+  }
+
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    status.textContent = "Microsoftの認証画面を開いています…";
+    try {
+      if (window.matchMedia("(max-width: 700px)").matches) {
+        await signInWithRedirect(auth, provider);
+        return;
+      }
+      const result = await signInWithPopup(auth, provider);
+      await finishLogin(result.user);
+    } catch (error) {
+      showError(error.message || friendlyError(error));
+    }
+  });
+</script>
+{% endif %}
 {% endblock %}
