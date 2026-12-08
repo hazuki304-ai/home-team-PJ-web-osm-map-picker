@@ -32,12 +32,13 @@
   } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 
   const firebaseConfig = {{ firebase_config | tojson }};
-  const firebaseApp = initializeApp(firebaseConfig);
+  const { microsoftTenantId, ...firebaseOptions } = firebaseConfig;
+  const firebaseApp = initializeApp(firebaseOptions);
   const auth = getAuth(firebaseApp);
   const provider = new OAuthProvider("microsoft.com");
   const providerParameters = { prompt: "select_account" };
-  if (firebaseConfig.microsoftTenantId) {
-    providerParameters.tenant = firebaseConfig.microsoftTenantId;
+  if (microsoftTenantId) {
+    providerParameters.tenant = microsoftTenantId;
   }
   provider.setCustomParameters(providerParameters);
 
