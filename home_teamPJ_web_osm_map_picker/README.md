@@ -125,3 +125,53 @@ APIキーはGitHub、ソースコード、チャットに貼り付けないで�
 ### 注意事項
 
 GPSの誤差、建物の密集、施設の敷地形状により誤判定する場合があります。判定半径を調整し、実績一覧で内容を確認してください。ブラウザを閉じた状態・バックグラウンドでは位置情報取得が継続する保証はありません。Nominatim検索は公共サービスの利用ポリシーに従い、連続検索を避けてください。OpenStreetMapの地図データには適切な帰属表示が必要です。
+
+
+## 学校Microsoftアカウント認証（Firebase Authentication）
+
+この機能は、学校のMicrosoftアカウントで認証した後、Firebaseが発行するIDトークンをFlask側で検証してHome Team PJの既存ユーザーに連携します。学校AI APIの週間レビューは、Microsoft認証を完了したセッションに限って利用できます。従来のユーザーID・パスワードログインは残しています。
+
+### 1. 初回連携
+
+1. Home Team PJへ従来のユーザーID・パスワードでログインします。
+2. 画面上部の「Microsoft連携」を開きます。
+3. 「学校Microsoftアカウントを連携する」を押し、学校アカウントで認証します。
+4. Microsoftのメールアドレスとアプリに登録されているメールアドレスが一致すると連携されます。
+5. 次回からはログイン画面の「学校Microsoftアカウントでログイン」を使えます。
+
+メールアドレスだけを使って既存アカウントへ自動連携することはありません。初回は従来のアプリログインが必要です。既存アカウントのメール欄が空の場合は、従来ログイン時に入力した学校メールアドレスを保存し、Microsoft認証後にそのアドレスと照合します。
+
+### 2. Firebase・Microsoft側の設定（学校管理者）
+
+1. Firebase Consoleでプロジェクト `kudan-gpt-prod` の Authentication を開き、Microsoftプロバイダ（`microsoft.com`）を有効にします。
+2. Microsoft Entra IDで学校テナント専用のアプリ登録を用意します。アカウントの種類は学校組織内のアカウントのみを受け入れるシングルテナント設定にします。
+3. FirebaseのMicrosoftプロバイダ設定画面に表示されるOAuth Client IDとClient Secretを登録します。
+4. Microsoft Entra IDのアプリ登録には、Firebaseが案内するリダイレクトURIを登録します。URLはFirebase Consoleに表示されるものをそのまま使ってください。OAuthの認証コード等が付いた個別のコールバックURLを固定値として登録してはいけません。
+5. Firebase AuthenticationのAuthorized domainsに、このRenderアプリのホスト名を追加します。
+6. Firebase Webアプリの設定から `apiKey` と `appId` を取得します。
+7. FirebaseのサービスアカウントJSONを用意します。これは秘密鍵を含むため、GitHubやチャットに貼り付けず、Renderの環境変数へ直接設定してください。
+
+### 3. Renderの環境変数
+
+対象のWeb Serviceの **Environment** に次を設定します。
+
+| 変数名 | 設定する内容 |
+|---|---|
+| `FIREBASE_API_KEY` | Firebase Webアプリの `apiKey` |
+| `FIREBASE_AUTH_DOMAIN` | `kudan-gpt-prod.firebaseapp.com` |
+| `FIREBASE_PROJECT_ID` | `kudan-gpt-prod` |
+| `FIREBASE_APP_ID` | Firebase Webアプリの `appId` |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | FirebaseサービスアカウントJSON全体 |
+| `MICROSOFT_TENANT_ID` | 学校のMicrosoft EntraテナントID |
+
+`FIREBASE_API_KEY` と `FIREBASE_APP_ID` はFirebaseのWebアプリ設定にある値です。サービスアカウントJSONは秘密情報なので、Value欄以外へ貼らないでください。Renderで設定後、再デプロイします。
+
+### 4. 実装上の確認
+
+- ブラウザ側はFirebase JavaScript SDK 13.4.0のMicrosoft OAuthプロバイダを使用します。
+- サーバー側はFirebase Admin SDKでIDトークンの署名・有効期限・失効状態を検証します。
+- Microsoftプロバイダで認証されたことと、学校メールアドレス形式を確認します。
+- 初回連携時には従来ログイン済みのアカウントとのメール一致を確認し、Firebase UIDを保存します。
+- Firebase設定が未完了の間はMicrosoftログインボタンを表示せず、従来ログインは引き続き利用できます。
+
+FirebaseのMicrosoft認証設定方法は公式ガイド、Firebase Admin SDKのトークン検証仕様は公式リファレンスを参照してください。
