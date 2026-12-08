@@ -87,6 +87,8 @@ class User(UserMixin, db.Model):
     display_name = db.Column(db.String(80), nullable=False)
     # 学校AI APIで利用するメールアドレス。既存DB移行のため nullable=True。
     email = db.Column(db.String(254), nullable=True)
+    # Microsoft認証に使用したFirebase UID。初回は既存アプリログイン後に連携する。
+    firebase_uid = db.Column(db.String(128), unique=True, nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
     def get_id(self):
@@ -320,10 +322,7 @@ def login():
             elif user.email and user.email.lower() != email:
                 flash("登録済みのメールアドレスと一致しません。", "danger")
             else:
-                # 旧バージョンで作成したアカウントは、初回ログイン時にメールを登録する。
-                if not user.email:
-                    user.email = email
-                    db.session.commit()
+                # 未確認の入力メールは保存しない。初回のMicrosoft連携時に認証済みメールを登録する。
                 login_user(user, remember=True)
                 # 通常ログインはMicrosoft認証済みセッションとして扱わない。
                 session.pop("microsoft_authenticated", None)
@@ -337,9 +336,19 @@ def login():
     )
 
 
+@app.get("/microsoft-link")
+@login_required
+def microsoft_link():
+    return render_template(
+        "microsoft_link.html",
+        firebase_config=FIREBASE_WEB_CONFIG,
+        firebase_auth_ready=FIREBASE_AUTH_READY,
+    )
+
+
 @app.post("/auth/firebase")
 def firebase_login():
-    """Firebaseで完了したMicrosoft認証を検証し、既存アプリのユーザーへ接続する。"""
+    """FirebaseのMicrosoft認証を検証し、アプリユーザーへ安全に接続する。"""
     if not firebase_admin_app:
         return jsonify({"ok": False, "message": "サーバー側のFirebase認証設定が完了していません。管理者に連絡してください。"}), 503
 
@@ -361,22 +370,40 @@ def firebase_login():
         return jsonify({"ok": False, "message": "学校のMicrosoftアカウントで認証してください。"}), 403
 
     email = str(decoded.get("email") or "").strip().lower()
-    if not re.fullmatch(r"[0-9]{6}@c\.kudan\.ed\.jp", email):
-        return jsonify({"ok": False, "message": "学校指定のメールアドレス（6桁の数字@c.kudan.ed.jp）で認証してください。"}), 403
+    firebase_uid = str(decoded.get("uid") or "").strip()
+    if not firebase_uid or not re.fullmatch(r"[0-9]{6}@c\.kudan\.ed\.jp", email):
+        return jsonify({"ok": False, "message": "学校指定のMicrosoftアカウントで認証してください。"}), 403
 
-    # 既存アカウントのメールと照合。旧DBでメール未登録なら学籍番号で結び付ける。
-    user = User.query.filter(func.lower(User.email) == email).first()
-    if not user:
-        student_id = email.split("@", 1)[0]
-        user = User.query.filter_by(user_id=student_id).first()
-        if user and user.email and user.email.lower() != email:
-            return jsonify({"ok": False, "message": "このユーザーIDには別のメールアドレスが登録されています。管理者に確認してください。"}), 409
-        if user and not user.email:
-            user.email = email
-            db.session.commit()
+    # 初回は従来のアプリログイン済みユーザーにのみ連携する。
+    # メールアドレスだけで既存アカウントを自動取得することはしない。
+    linked_user = User.query.filter_by(firebase_uid=firebase_uid).first()
+    if current_user.is_authenticated:
+        user = db.session.get(User, current_user.id)
+        if linked_user and linked_user.id != user.id:
+            return jsonify({"ok": False, "message": "このMicrosoftアカウントは別のアプリユーザーに連携済みです。"}), 409
+        if user.firebase_uid and user.firebase_uid != firebase_uid:
+            return jsonify({"ok": False, "message": "このアプリユーザーには別のMicrosoftアカウントが連携済みです。"}), 409
+        if user.email and user.email.lower() != email:
+            return jsonify({"ok": False, "message": "Microsoftのメールアドレスとアプリに登録されたメールアドレスが一致しません。"}), 409
 
-    if not user:
-        return jsonify({"ok": False, "message": "対応するアプリのアカウントがありません。先に新規登録してください。"}), 404
+        email_owner = User.query.filter(
+            func.lower(User.email) == email, User.id != user.id
+        ).first()
+        if email_owner:
+            return jsonify({"ok": False, "message": "この学校メールアドレスは別のアプリユーザーに登録されています。管理者に確認してください。"}), 409
+
+        user.email = email
+        user.firebase_uid = firebase_uid
+        db.session.commit()
+    else:
+        user = linked_user
+        if not user:
+            return jsonify({
+                "ok": False,
+                "message": "初回連携が必要です。従来のユーザーID・パスワードでログインし、画面上部の「Microsoft連携」から連携してください。"
+            }), 409
+        if user.email and user.email.lower() != email:
+            return jsonify({"ok": False, "message": "連携済みアカウントのメールアドレスと一致しません。"}), 403
 
     login_user(user, remember=True)
     session["microsoft_authenticated"] = True
@@ -843,10 +870,12 @@ def health():
 
 with app.app_context():
     db.create_all()
-    # 既存DBにも email 列を追加する（新規DBでは create_all が作成済み）。
+    # 既存DBにも認証連携用の列を追加する（新規DBでは create_all が作成済み）。
     user_columns = {column["name"] for column in db.inspect(db.engine).get_columns("user")}
     if "email" not in user_columns:
         db.session.execute(text('ALTER TABLE "user" ADD COLUMN email VARCHAR(254)'))
+    if "firebase_uid" not in user_columns:
+        db.session.execute(text('ALTER TABLE "user" ADD COLUMN firebase_uid VARCHAR(128)'))
         db.session.commit()
 
 
