@@ -1,23 +1,56 @@
 import os
 import json
 import re
+import secrets
 from datetime import datetime, date, timedelta, time
 from functools import wraps
 from collections import defaultdict
 
 from dotenv import load_dotenv
-from flask import Flask, render_template, redirect, url_for, request, flash, jsonify, abort
+from flask import Flask, render_template, redirect, url_for, request, flash, jsonify, abort, session
 from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
 from flask_sqlalchemy import SQLAlchemy
 from flask_wtf.csrf import CSRFProtect
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import func, text
 import requests
+import firebase_admin
+from firebase_admin import auth as firebase_auth, credentials as firebase_credentials
 
 load_dotenv()
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-only-change-this-secret")
+
+# Firebase Admin SDKはサーバー側のサービスアカウントで初期化する。
+# JSON秘密鍵はソースコードに書かず、Render環境変数から読み込む。
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "kudan-gpt-prod").strip()
+firebase_admin_app = None
+firebase_service_account_json = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+if firebase_service_account_json:
+    try:
+        service_account_info = json.loads(firebase_service_account_json)
+        if service_account_info.get("project_id") != FIREBASE_PROJECT_ID:
+            raise ValueError("Firebase project_id does not match FIREBASE_PROJECT_ID")
+        firebase_admin_app = firebase_admin.initialize_app(
+            firebase_credentials.Certificate(service_account_info),
+            options={"projectId": FIREBASE_PROJECT_ID},
+            name="home-team-pj",
+        )
+    except Exception:
+        # 秘密情報やトークンをログへ出さない。
+        app.logger.error("Firebase Admin SDK initialization failed. Check Firebase server credentials.")
+
+FIREBASE_WEB_CONFIG = {
+    "apiKey": os.getenv("FIREBASE_API_KEY", "").strip(),
+    "authDomain": os.getenv("FIREBASE_AUTH_DOMAIN", "kudan-gpt-prod.firebaseapp.com").strip(),
+    "projectId": FIREBASE_PROJECT_ID,
+    "appId": os.getenv("FIREBASE_APP_ID", "").strip(),
+    "microsoftTenantId": os.getenv("MICROSOFT_TENANT_ID", "").strip(),
+}
+FIREBASE_AUTH_READY = bool(
+    FIREBASE_WEB_CONFIG["apiKey"] and FIREBASE_WEB_CONFIG["appId"] and firebase_admin_app
+)
 db_url = os.getenv("DATABASE_URL", "sqlite:///home_team_pj.db")
 if db_url.startswith("postgres://"):
     db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
@@ -266,6 +299,7 @@ def register():
             db.session.add(user)
             db.session.commit()
             login_user(user)
+            session.pop("microsoft_authenticated", None)
             flash("アカウントを作成しました。", "success")
             return redirect(url_for("dashboard"))
     return render_template("register.html")
@@ -289,16 +323,69 @@ def login():
                     user.email = email
                     db.session.commit()
                 login_user(user, remember=True)
+                # 通常ログインはMicrosoft認証済みセッションとして扱わない。
+                session.pop("microsoft_authenticated", None)
                 return redirect(url_for("dashboard"))
         else:
             flash("ユーザーIDまたはパスワードが正しくありません。", "danger")
-    return render_template("login.html")
+    return render_template(
+        "login.html",
+        firebase_config=FIREBASE_WEB_CONFIG,
+        firebase_auth_ready=FIREBASE_AUTH_READY,
+    )
+
+
+@app.post("/auth/firebase")
+def firebase_login():
+    """Firebaseで完了したMicrosoft認証を検証し、既存アプリのユーザーへ接続する。"""
+    if not firebase_admin_app:
+        return jsonify({"ok": False, "message": "サーバー側のFirebase認証設定が完了していません。管理者に連絡してください。"}), 503
+
+    payload = request.get_json(silent=True) or {}
+    id_token = payload.get("idToken")
+    if not isinstance(id_token, str) or not id_token:
+        return jsonify({"ok": False, "message": "認証情報を受け取れませんでした。もう一度ログインしてください。"}), 400
+
+    try:
+        decoded = firebase_auth.verify_id_token(
+            id_token, app=firebase_admin_app, check_revoked=True
+        )
+    except Exception:
+        app.logger.warning("Firebase ID token verification failed")
+        return jsonify({"ok": False, "message": "Microsoft認証を確認できませんでした。もう一度ログインしてください。"}), 401
+
+    provider = (decoded.get("firebase") or {}).get("sign_in_provider")
+    if provider != "microsoft.com":
+        return jsonify({"ok": False, "message": "学校のMicrosoftアカウントで認証してください。"}), 403
+
+    email = str(decoded.get("email") or "").strip().lower()
+    if not re.fullmatch(r"[0-9]{6}@c\.kudan\.ed\.jp", email):
+        return jsonify({"ok": False, "message": "学校指定のメールアドレス（6桁の数字@c.kudan.ed.jp）で認証してください。"}), 403
+
+    # 既存アカウントのメールと照合。旧DBでメール未登録なら学籍番号で結び付ける。
+    user = User.query.filter(func.lower(User.email) == email).first()
+    if not user:
+        student_id = email.split("@", 1)[0]
+        user = User.query.filter_by(user_id=student_id).first()
+        if user and user.email and user.email.lower() != email:
+            return jsonify({"ok": False, "message": "このユーザーIDには別のメールアドレスが登録されています。管理者に確認してください。"}), 409
+        if user and not user.email:
+            user.email = email
+            db.session.commit()
+
+    if not user:
+        return jsonify({"ok": False, "message": "対応するアプリのアカウントがありません。先に新規登録してください。"}), 404
+
+    login_user(user, remember=True)
+    session["microsoft_authenticated"] = True
+    return jsonify({"ok": True, "redirect": url_for("dashboard")})
 
 
 @app.route("/logout", methods=["POST"])
 @login_required
 def logout():
     logout_user()
+    session.clear()
     return redirect(url_for("login"))
 
 
@@ -431,8 +518,11 @@ def analysis_ai():
     except (TypeError, ValueError):
         return jsonify({"ok": False, "text": "週の指定が正しくありません。ページを再読み込みしてください。"}), 400
 
+    if not session.get("microsoft_authenticated"):
+        return jsonify({"ok": False, "text": "学校AI APIを利用するには、いったんログアウトして「学校Microsoftアカウントでログイン」を選択してください。"}), 403
+
     if not current_user.email:
-        return jsonify({"ok": False, "text": "アカウントにメールアドレスが登録されていません。いったんログアウトし、学校のメールアドレスを入力してログインしてください。"}), 400
+        return jsonify({"ok": False, "text": "アカウントに学校メールアドレスが登録されていません。"}), 400
 
     api_key = os.getenv("SCHOOL_AI_API_KEY", "").strip()
     api_url = os.getenv("SCHOOL_AI_API_URL", "https://api.stg.ai.kudan.ed.jp/v1/external/chat").strip()
