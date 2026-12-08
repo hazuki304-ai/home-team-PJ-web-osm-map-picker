@@ -6,3 +6,4 @@ psycopg[binary]>=3.2
 gunicorn>=22
 python-dotenv>=1.0
 requests>=2.32,<3
+firebase-admin>=6.5,<8
