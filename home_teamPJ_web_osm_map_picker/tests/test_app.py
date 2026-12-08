@@ -48,7 +48,7 @@ class AppSmokeTests(unittest.TestCase):
             db.drop_all()
 
     def test_all_main_pages_load(self):
-        for path in ("/dashboard", "/schedules", "/records", "/analysis", "/locations"):
+        for path in ("/dashboard", "/schedules", "/records", "/analysis", "/locations", "/microsoft-link"):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
@@ -81,9 +81,10 @@ class AppSmokeTests(unittest.TestCase):
         response = self.client.get("/analysis?week=not-a-date")
         self.assertEqual(response.status_code, 200)
 
-    def test_ai_endpoint_requires_school_api_key(self):
+    def test_ai_endpoint_requires_microsoft_authentication(self):
+        # 従来のID・パスワードでログインしただけでは学校AI APIを使えない。
         response = self.client.post("/analysis/ai", data={"week": date.today().isoformat()})
-        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.status_code, 403)
         self.assertTrue(response.is_json)
         self.assertFalse(response.get_json().get("ok"))
 
