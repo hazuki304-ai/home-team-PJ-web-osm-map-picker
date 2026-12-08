@@ -17,6 +17,13 @@
     <a href="{{ url_for('records') }}">実績</a>
     <a href="{{ url_for('analysis') }}">週間レビュー</a>
     <a href="{{ url_for('locations') }}">位置情報</a>
+    {% if firebase_auth_ready %}
+      {% if current_user.firebase_uid %}
+      <span class="muted">Microsoft連携済み</span>
+      {% else %}
+      <a href="{{ url_for('microsoft_link') }}">Microsoft連携</a>
+      {% endif %}
+    {% endif %}
   </nav>
   <form method="post" action="{{ url_for('logout') }}" class="logout">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
