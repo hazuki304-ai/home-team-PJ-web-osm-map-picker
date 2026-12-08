@@ -1,7 +1,6 @@
 import os
 import json
 import re
-import secrets
 from datetime import datetime, date, timedelta, time
 from functools import wraps
 from collections import defaultdict
@@ -49,7 +48,10 @@ FIREBASE_WEB_CONFIG = {
     "microsoftTenantId": os.getenv("MICROSOFT_TENANT_ID", "").strip(),
 }
 FIREBASE_AUTH_READY = bool(
-    FIREBASE_WEB_CONFIG["apiKey"] and FIREBASE_WEB_CONFIG["appId"] and firebase_admin_app
+    FIREBASE_WEB_CONFIG["apiKey"]
+    and FIREBASE_WEB_CONFIG["appId"]
+    and FIREBASE_WEB_CONFIG["microsoftTenantId"]
+    and firebase_admin_app
 )
 db_url = os.getenv("DATABASE_URL", "sqlite:///home_team_pj.db")
 if db_url.startswith("postgres://"):
